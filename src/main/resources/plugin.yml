@@ -1,0 +1,18 @@
+name: RunCompass
+version: '1.0'
+main: me.plugin.runcompass.RunCompass
+api-version: '1.21.11'
+commands:
+  run:
+    description: Выключает локатор и даёт насыщение
+    usage: /run
+    permission: runcompass.run
+  compass:
+    description: Компас на игрока
+    usage: /compass <ник>
+    permission: runcompass.compass
+permissions:
+  runcompass.run:
+    default: op
+  runcompass.compass:
+    default: true
