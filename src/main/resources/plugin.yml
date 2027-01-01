@@ -15,7 +15,13 @@ commands:
     description: Назначить раннера и телепортировать к нему всех
     usage: /runner <ник>
     permission: runcompass.runner
+  swap:
+    description: Speedrunner Swap
+    usage: /swap <секунды|stop>
+    permission: runcompass.swap
 permissions:
+  runcompass.swap:
+    default: op
   runcompass.runner:
     default: op
   runcompass.run:
