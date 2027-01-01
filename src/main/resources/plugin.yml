@@ -11,7 +11,13 @@ commands:
     description: Компас на игрока
     usage: /compass <ник>
     permission: runcompass.compass
+  runner:
+    description: Назначить раннера и телепортировать к нему всех
+    usage: /runner <ник>
+    permission: runcompass.runner
 permissions:
+  runcompass.runner:
+    default: op
   runcompass.run:
     default: op
   runcompass.compass:
