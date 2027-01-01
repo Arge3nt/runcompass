@@ -12,6 +12,8 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -23,7 +25,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -31,12 +37,17 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public final class RunCompass extends JavaPlugin implements Listener {
 
-    private UUID runner; // сбрасывается после перезапуска сервера
+    private final Set<UUID> runners = new LinkedHashSet<>(); // до перезапуска сервера
 
     // Игрок -> (мир -> место, откуда он из этого мира ушёл)
     private final Map<UUID, Map<UUID, Location>> exits = new HashMap<>();
 
     private NamespacedKey targetKey;
+
+    private final List<UUID> swappers = new ArrayList<>();
+    private UUID active;
+    private BukkitTask swapTask;
+    private int interval, left;
 
     @Override
     public void onEnable() {
@@ -139,12 +150,29 @@ public final class RunCompass extends JavaPlugin implements Listener {
             return true;
         }
 
-        if (args.length != 1) return false;
-
-        if (command.getName().equals("runner")) {
-            setRunner(player, args[0]);
+        if (command.getName().equals("swap")) {
+            if (args.length != 1) return false;
+            if (args[0].equalsIgnoreCase("stop")) {
+                stopSwap();
+                return true;
+            }
+            int seconds;
+            try {
+                seconds = Integer.parseInt(args[0]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            startSwap(player, seconds);
             return true;
         }
+
+        if (command.getName().equals("runner")) {
+            if (args.length == 0) return false;
+            setRunners(player, args);
+            return true;
+        }
+
+        if (args.length != 1) return false;
 
         Player target = Bukkit.getPlayerExact(args[0]);
         if (target == null) {
@@ -172,19 +200,26 @@ public final class RunCompass extends JavaPlugin implements Listener {
                 .forEach(item -> player.getWorld().dropItem(player.getLocation(), item));
     }
 
-    private void setRunner(Player sender, String name) {
-        Player target = Bukkit.getPlayerExact(name);
-        if (target == null) {
-            sender.sendMessage("§cИгрок не в сети.");
-            return;
+    private void setRunners(Player sender, String[] names) {
+        Set<Player> targets = new LinkedHashSet<>();
+        for (String name : names) {
+            Player found = Bukkit.getPlayerExact(name);
+            if (found == null) {
+                sender.sendMessage("§cИгрок не в сети: " + name);
+                return;
+            }
+            targets.add(found);
         }
-        runner = target.getUniqueId();
+        stopSwap();
+        runners.clear();
+        targets.forEach(p -> runners.add(p.getUniqueId()));
+        Player first = targets.iterator().next();
 
         for (Player hunter : Bukkit.getOnlinePlayers()) {
-            if (hunter.equals(target) || hunter.getGameMode() == GameMode.SPECTATOR) continue;
-            hunter.teleport(around(target.getLocation()));
+            if (targets.contains(hunter) || hunter.getGameMode() == GameMode.SPECTATOR) continue;
+            hunter.teleport(around(first.getLocation()));
         }
-        Bukkit.broadcastMessage("§aРаннер: " + target.getName());
+        Bukkit.broadcastMessage("§aРаннеры: " + String.join(", ", targets.stream().map(Player::getName).toList()));
     }
 
     // Случайная точка ровно в 1.5 блоках по горизонтали, по возможности не в стене
@@ -198,9 +233,136 @@ public final class RunCompass extends JavaPlugin implements Listener {
         return spot;
     }
 
+    private void startSwap(Player sender, int seconds) {
+        stopSwap();
+        List<Player> online = runners.stream().map(Bukkit::getPlayer).filter(Objects::nonNull).toList();
+        if (online.size() < 2 || seconds < 10) {
+            sender.sendMessage("§cСначала /runner минимум с двумя игроками, интервал от 10 секунд.");
+            return;
+        }
+        online.forEach(p -> swappers.add(p.getUniqueId()));
+        Player first = online.get(0);
+        active = first.getUniqueId();
+        for (Player other : online) {
+            if (!other.equals(first)) {
+                retarget(other.getUniqueId(), first);
+                bench(other, first);
+            }
+        }
+        interval = left = seconds;
+        swapTask = Bukkit.getScheduler().runTaskTimer(this, this::tickSwap, 20L, 20L);
+        Bukkit.broadcastMessage("§aSpeedrunner Swap начался. Первый: " + first.getName());
+    }
+
+    private void stopSwap() {
+        if (swapTask == null) return;
+        swapTask.cancel();
+        swapTask = null;
+        for (UUID id : swappers) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || id.equals(active) || p.getGameMode() != GameMode.SPECTATOR) continue;
+            p.setSpectatorTarget(null);
+            p.setGameMode(GameMode.SURVIVAL);
+        }
+        swappers.clear();
+        Bukkit.broadcastMessage("§eSpeedrunner Swap остановлен.");
+    }
+
+    private void tickSwap() {
+        Player current = Bukkit.getPlayer(active);
+        if (current == null) return;
+
+        // Ждущие смотрят глазами активного
+        for (UUID id : swappers) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || p.equals(current)) continue;
+            if (p.getGameMode() != GameMode.SPECTATOR) bench(p, current);
+            else if (!current.equals(p.getSpectatorTarget())) p.setSpectatorTarget(current);
+        }
+
+        left--;
+        if (left > 0) {
+            if (left <= 5) current.sendActionBar("§cСмена через " + left);
+            return;
+        }
+        swapFrom(current);
+    }
+
+    private void swapFrom(Player current) {
+        left = interval;
+        int start = swappers.indexOf(current.getUniqueId());
+        for (int i = 1; i < swappers.size(); i++) {
+            Player next = Bukkit.getPlayer(swappers.get((start + i) % swappers.size()));
+            if (next == null) continue;
+            transfer(current, next);
+            return;
+        }
+    }
+
+    private void bench(Player p, Player watch) {
+        p.getInventory().clear();
+        p.setGameMode(GameMode.SPECTATOR);
+        p.teleport(watch.getLocation());
+        p.setSpectatorTarget(watch);
+    }
+
+    // Новый раннер получает всё состояние прежнего
+    private void transfer(Player from, Player to) {
+        from.closeInventory();
+        from.leaveVehicle();
+        Location location = from.getLocation();
+
+        to.setSpectatorTarget(null);
+        to.setGameMode(GameMode.SURVIVAL);
+        to.teleport(location);
+        to.getInventory().setContents(from.getInventory().getContents());
+        to.getInventory().setHeldItemSlot(from.getInventory().getHeldItemSlot());
+        to.setHealth(Math.min(from.getHealth(), to.getMaxHealth()));
+        to.setFoodLevel(from.getFoodLevel());
+        to.setSaturation(from.getSaturation());
+        to.setLevel(from.getLevel());
+        to.setExp(from.getExp());
+        to.setFireTicks(from.getFireTicks());
+        to.setFallDistance(from.getFallDistance());
+        to.setVelocity(from.getVelocity());
+        to.getActivePotionEffects().forEach(e -> to.removePotionEffect(e.getType()));
+        to.addPotionEffects(from.getActivePotionEffects());
+        if (from.getRespawnLocation() != null) to.setRespawnLocation(from.getRespawnLocation(), true);
+
+        exits.put(to.getUniqueId(), new HashMap<>(exits.getOrDefault(from.getUniqueId(), Map.of())));
+        active = to.getUniqueId();
+        retarget(from.getUniqueId(), to);
+
+        from.getActivePotionEffects().forEach(e -> from.removePotionEffect(e.getType()));
+        from.setFireTicks(0);
+        bench(from, to);
+        to.sendMessage("§aТвоя очередь!");
+    }
+
+    // Компасы охотников переключаются на нового раннера
+    private void retarget(UUID old, Player now) {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            for (ItemStack item : player.getInventory().getContents()) {
+                if (item == null || !(item.getItemMeta() instanceof CompassMeta meta)) continue;
+                if (!old.toString().equals(meta.getPersistentDataContainer()
+                        .get(targetKey, PersistentDataType.STRING))) continue;
+                meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING,
+                        now.getUniqueId().toString());
+                meta.setDisplayName("§eКомпас: " + now.getName());
+                item.setItemMeta(meta);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        if (swapTask != null && event.getPlayer().getUniqueId().equals(active)) swapFrom(event.getPlayer());
+    }
+
     // Старый компас не выпадает, чтобы не копились копии
     @EventHandler
     public void onDeath(PlayerDeathEvent event) {
+        if (swapTask != null && event.getPlayer().getUniqueId().equals(active)) stopSwap();
         event.getDrops().removeIf(item -> item.getItemMeta() != null
                 && item.getItemMeta().getPersistentDataContainer().has(targetKey, PersistentDataType.STRING));
     }
@@ -208,19 +370,24 @@ public final class RunCompass extends JavaPlugin implements Listener {
     @EventHandler
     public void onRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
-        if (runner == null || player.getUniqueId().equals(runner)) return;
+        if (runners.contains(player.getUniqueId())) return;
 
         // Через тик, когда игрок уже появился в мире
         Bukkit.getScheduler().runTask(this, () -> {
-            Player target = Bukkit.getPlayer(runner);
-            if (target == null || !player.isOnline()) return;
-            boolean hasOne = false;
-            for (ItemStack item : player.getInventory().getContents()) {
-                if (item != null && item.getItemMeta() != null && item.getItemMeta()
-                        .getPersistentDataContainer().has(targetKey, PersistentDataType.STRING)) hasOne = true;
+            if (!player.isOnline()) return;
+            for (UUID id : swapTask != null ? List.of(active) : runners) {
+                Player target = Bukkit.getPlayer(id);
+                if (target != null && !hasCompass(player, id)) giveCompass(player, target);
             }
-            if (!hasOne) giveCompass(player, target);
         });
+    }
+
+    private boolean hasCompass(Player player, UUID target) {
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (item != null && item.getItemMeta() != null && target.toString().equals(item.getItemMeta()
+                    .getPersistentDataContainer().get(targetKey, PersistentDataType.STRING))) return true;
+        }
+        return false;
     }
 
     private void updateCompasses() {
