@@ -13,13 +13,28 @@ commands:
     permission: runcompass.compass
   runner:
     description: Назначить раннера и телепортировать к нему всех
-    usage: /runner <ник>
+    usage: /runner <ник...|clear>
     permission: runcompass.runner
   swap:
     description: Speedrunner Swap
     usage: /swap <секунды|stop>
     permission: runcompass.swap
+  runcompass:
+    description: Язык плагина
+    usage: /runcompass <english|russian>
+  assasin:
+    description: Режим Assassin
+    usage: /assasin [stop]
+    permission: runcompass.assasin
+  jaggernaut:
+    description: Режим Juggernaut
+    usage: /jaggernaut [stop]
+    permission: runcompass.jaggernaut
 permissions:
+  runcompass.jaggernaut:
+    default: op
+  runcompass.assasin:
+    default: op
   runcompass.swap:
     default: op
   runcompass.runner:
