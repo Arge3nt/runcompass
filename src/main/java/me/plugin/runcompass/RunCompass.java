@@ -540,9 +540,6 @@ public final class RunCompass extends JavaPlugin implements Listener {
                                 runner.getEyeLocation().add(step.clone().multiply(d)),
                                 1, new Particle.DustOptions(Color.RED, 0.7f));
                     }
-                    // Красные частицы вокруг замороженного
-                    hunter.getWorld().spawnParticle(Particle.DUST, hunter.getLocation().add(0, 1, 0),
-                            8, 0.35, 0.6, 0.35, new Particle.DustOptions(Color.RED, 1.2f));
                     hunter.sendActionBar(t(hunter, "§bТебя видят!", "§bYou are being watched!"));
                 }
             }
@@ -567,6 +564,18 @@ public final class RunCompass extends JavaPlugin implements Listener {
     @EventHandler(ignoreCancelled = true)
     public void onFrozenAttack(EntityDamageByEntityEvent event) {
         if (frozen.contains(event.getDamager().getUniqueId())) event.setCancelled(true);
+    }
+
+    // В Assassin охотник убивает раннера с одного удара
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onAssassinHit(EntityDamageByEntityEvent event) {
+        if (!assassin || !(event.getEntity() instanceof Player victim)) return;
+        if (!runners.contains(victim.getUniqueId())) return;
+
+        // Только ближний бой: у стрел damager не игрок
+        if (event.getDamager() instanceof Player hunter && isHunter(hunter) && !frozen.contains(hunter.getUniqueId())) {
+            event.setDamage(1000);
+        }
     }
 
     // ПКМ по компасу: что сейчас отслеживается
